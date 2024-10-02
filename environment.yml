@@ -15,3 +15,4 @@ dependencies:
   - pip:
       - cloud-volume==10.0.0
       - neuroglancer==2.40.1
+      - selenium==4.25.0
