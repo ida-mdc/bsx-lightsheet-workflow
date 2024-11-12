@@ -64,6 +64,7 @@ def run():
     inverse_affine_matrix = np.linalg.inv(affine_matrix)
 
     # Open input OME-Zarr and retrieve shape and dtype
+    print("Opening", zarr_path, "for reading zarr..")
     zarr_store = zarr.DirectoryStore(zarr_path)
 
     # Now create multiscale data
