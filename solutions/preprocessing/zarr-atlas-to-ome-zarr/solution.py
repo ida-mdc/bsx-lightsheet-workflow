@@ -130,7 +130,7 @@ def run():
         ])
 
     # Write multiscale data
-    with ProgressBar():
+    with ProgressBar(dt=60):
         write_multiscale(
             [s.astype(d0.dtype) for s in scales],
             root,
