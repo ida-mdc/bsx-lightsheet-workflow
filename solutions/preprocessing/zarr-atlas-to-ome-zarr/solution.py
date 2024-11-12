@@ -64,7 +64,7 @@ def run():
     inverse_affine_matrix = np.linalg.inv(affine_matrix)
 
     # Open input OME-Zarr and retrieve shape and dtype
-    zarr_store = parse_url(zarr_path).store
+    zarr_store = zarr.DirectoryStore(zarr_path)
 
     # Now create multiscale data
     # Re-open the zarr array
@@ -108,12 +108,24 @@ def run():
         {'name': 'x', 'type': 'space', 'unit': 'micrometer'}
     ]
     coordinate_transformations = []
+
+    # Extract scaling factors from the diagonal
+    scale_factors_affine = [inverse_affine_matrix[i, i] for i in range(3)]
+
+    # Extract translation values from the last column of the affine matrix
+    translation_affine = inverse_affine_matrix[:3, 3]
+
     for i, scale in enumerate(scales):
         scale_factors = tuple(
             (transform_scale[dim] * scales[0].shape[dim] / scale.shape[dim]) for dim in range(3)
         )
+
+        # Combine affine scaling factors with additional scale
+        combined_scale_factors = [scale_factors_affine[dim] * scale_factors[dim] for dim in range(3)]
+
         coordinate_transformations.append([
-            {'type': 'scale', 'scale': list(scale_factors)}
+            {'type': 'scale', 'scale': combined_scale_factors},
+            {'type': 'translation', 'translation': translation_affine.tolist()}
         ])
 
     # Write multiscale data
