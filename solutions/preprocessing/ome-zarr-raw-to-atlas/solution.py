@@ -52,14 +52,17 @@ def run():
     output_dir = args.output_dir  # Output directory for warped OME-Zarr
     # tmp_dir = args.tmp_dir
     registration_json = args.registration_json
+    print_transformation = args.print_transformation
     chunk_size = tuple(int(x) for x in args.chunk_size.split(','))
-    # factors = [int(x) for x in args.factors.split(',')]
-    # num_levels = int(args.num_levels)
 
     # Load points and calculate the affine transformation matrix
     reference_points, moving_points = load_points(registration_json)
     affine_matrix = compute_affine_transform(reference_points, moving_points)
     inverse_affine_matrix = np.linalg.inv(affine_matrix)
+
+    if print_transformation:
+        print(inverse_affine_matrix.tolist())
+        return
 
     # Open input OME-Zarr and retrieve shape and dtype
     zarr_store = parse_url(zarr_path).store
@@ -76,6 +79,10 @@ def run():
         store = parse_url(output_zarr_path, mode="w").store
         root = zarr.group(store=store)
         warped_zarr = root.zeros(shape=raw_shape, chunks=chunk_size, dtype=input_zarr.dtype, name="0")
+
+        ones = np.ones((reference_points.shape[0], 1))
+        lookup_reference_points_homogeneous = np.hstack([reference_points, ones])
+        reference_points_affine = (affine_matrix @ lookup_reference_points_homogeneous.T).T
 
         # Track total number of chunks for progress
         total_chunks = (raw_shape[0] // chunk_size[0]) * (raw_shape[1] // chunk_size[1]) * (
@@ -98,10 +105,6 @@ def run():
                         np.arange(x, min(x + chunk_size[2], raw_shape[2])),
                         indexing='ij'
                     )).reshape(3, -1).T
-
-                    ones = np.ones((reference_points.shape[0], 1))
-                    lookup_reference_points_homogeneous = np.hstack([reference_points, ones])
-                    reference_points_affine = (affine_matrix @ lookup_reference_points_homogeneous.T).T
 
                     # Interpolate coordinates in raw space using griddata
                     lookup_raw_coords = griddata(
@@ -181,16 +184,10 @@ setup(
         {"name": "registration_json", "type": "string", "description": "Path to the registration JSON file.", "required": True},
         {"name": "chunk_size", "type": "string", "default": "512,512,512", "description": "Chunk size as comma-separated integers."},
         {
-            "name": "factors",
-            "type": "string",
-            "default": "2,2,2",
-            "description": "Downsampling factors as comma-separated integers (e.g., 2,2,2).",
-        },
-        {
-            "name": "num_levels",
-            "type": "string",
-            "default": "7",
-            "description": "Number of downsampled levels.",
+            "name": "print_transformation",
+            "type": "boolean",
+            "default": False,
+            "description": "Instead of converting the data, simply print the transformation matrix from input to output ZARR.",
         }
     ],
     run=run,

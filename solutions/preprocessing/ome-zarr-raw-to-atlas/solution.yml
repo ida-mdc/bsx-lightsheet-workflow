@@ -16,14 +16,11 @@ args:
   description: Chunk size as comma-separated integers.
   name: chunk_size
   type: string
-- default: 2,2,2
-  description: Downsampling factors as comma-separated integers (e.g., 2,2,2).
-  name: factors
-  type: string
-- default: '7'
-  description: Number of downsampled levels.
-  name: num_levels
-  type: string
+- default: false
+  description: Instead of converting the data, simply print the transformation matrix
+    from input to output ZARR.
+  name: print_transformation
+  type: boolean
 changelog: null
 description: Transforms and saves raw OME-Zarr data into atlas space using affine
   transformation.
@@ -35,6 +32,6 @@ solution_creators:
 tags:
 - image processing
 - ome-zarr
-timestamp: '2024-11-12T00:32:42.912554'
+timestamp: '2024-11-25T08:14:30.663142'
 title: OME-Zarr Raw to Atlas Warping
 version: 0.1.0-SNAPSHOT
