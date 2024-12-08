@@ -37,8 +37,8 @@ def run():
         moving_points = np.array(mapping['moving'])
 
         # Convert from XYZ to ZYX
-        reference_points = reference_points[:, [2, 1, 0]]
-        moving_points = moving_points[:, [2, 1, 0]]
+        # reference_points = reference_points[:, [2, 1, 0]]
+        # moving_points = moving_points[:, [2, 1, 0]]
 
         # # Compute the inverse transformation (scale factors)
         # scale_factors = np.ptp(moving_points, axis=0) / np.ptp(reference_points, axis=0)
