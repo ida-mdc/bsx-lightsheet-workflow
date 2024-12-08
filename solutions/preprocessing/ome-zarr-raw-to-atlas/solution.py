@@ -91,8 +91,7 @@ def run():
     atlas_zarr_path = args.atlas_zarr_path
     output_dir = args.output_dir
     registration_json = args.registration_json
-
-    scale_factors = (1,1,1)
+    scale_factors = [float(x) for x in args.atlas_scale.split(',')]
 
     # Load and scale points
     reference_points, moving_points = load_and_scale_points(registration_json, scale_factors)
@@ -157,6 +156,12 @@ setup(
          "required": True},
         {"name": "registration_json", "type": "string", "description": "Path to the registration JSON file.",
          "required": True},
+        {
+            "name": "atlas_scale",
+            "type": "string",
+            "default": "1.0,1.0,1.0",
+            "description": "Output size relative to atlas as comma-separated floats (e.g., 2.0,2.0,2.0).",
+        },
     ],
     run=run,
     dependencies={'environment_file': env_file}

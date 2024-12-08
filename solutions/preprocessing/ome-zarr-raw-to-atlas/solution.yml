@@ -16,6 +16,10 @@ args:
   name: registration_json
   required: true
   type: string
+- default: 1.0,1.0,1.0
+  description: Output size relative to atlas as comma-separated floats (e.g., 2.0,2.0,2.0).
+  name: atlas_scale
+  type: string
 changelog: null
 description: Transforms raw OME-Zarr data into atlas space using Dask for chunked
   warping.
@@ -29,6 +33,6 @@ tags:
 - ome-zarr
 - dask
 - zarr
-timestamp: '2024-12-08T18:18:00.035036'
+timestamp: '2024-12-08T18:19:52.807504'
 title: OME-Zarr Raw to Scaled Atlas Warping
 version: 0.2.0-SNAPSHOT
