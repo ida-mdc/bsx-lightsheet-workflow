@@ -79,8 +79,8 @@ def run():
             if all(0 <= c < s for c, s in zip(int_coord, input_zarr.shape)):  # Check bounds
                 z, y, x = int_coord
                 val = input_zarr[z, y, x].compute()
-                if val > 0:
-                    print(z, y, x, ":", val)
+                # if val > 0:
+                #     print(z, y, x, ":", val)
                 output_chunk.ravel()[i] = val
 
         return output_chunk
