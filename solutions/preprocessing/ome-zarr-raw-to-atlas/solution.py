@@ -8,187 +8,155 @@ dependencies:
   - python=3.11
   - tifffile
   - zarr
-  - ome-zarr
   - numpy
   - scikit-image
   - dask
+  - numcodecs
+  - pip
+  - pip:
+    - ngff-zarr
+    - requests
+    - aiohttp
+    - ngff-zarr[validate]
 """
 
 
 def run():
-    # Import necessary modules
     from album.runner.api import get_args
     import zarr
     import numpy as np
-    from ome_zarr.io import parse_url
-    import json
+    import ngff_zarr as nz
     import os
+    import json
     from scipy.interpolate import griddata
 
-    # Helper functions
-    def load_points(registration_json):
+    def load_and_scale_points(registration_json, scale_factors):
         with open(registration_json, 'r') as file:
             mapping = json.load(file)
         reference_points = np.array(mapping['reference'])
         moving_points = np.array(mapping['moving'])
+
+        # Convert from XYZ to ZYX
+        reference_points = reference_points[:, [2, 1, 0]]
+        moving_points = moving_points[:, [2, 1, 0]]
+
+        # # Compute the inverse transformation (scale factors)
+        # scale_factors = np.ptp(moving_points, axis=0) / np.ptp(reference_points, axis=0)
+
+        reference_points = reference_points * scale_factors
+
+        print("scale factors:", scale_factors)
+
         return reference_points, moving_points
 
-    def compute_affine_transform(reference_points, moving_points):
-        ones = np.ones((reference_points.shape[0], 1))
-        ref_homogeneous = np.hstack([reference_points, ones])
-        moving_homogeneous = np.hstack([moving_points, ones])
-        affine_matrix, _, _, _ = np.linalg.lstsq(ref_homogeneous, moving_homogeneous, rcond=None)
-        return affine_matrix.T
+    def inverse_warp_chunk(block_start, reference_points, moving_points, input_zarr, output_chunk_shape):
+        # Generate coordinates for the current output chunk
+        output_coords = np.array(np.meshgrid(
+            np.arange(block_start[0], block_start[0] + output_chunk_shape[0]),
+            np.arange(block_start[1], block_start[1] + output_chunk_shape[1]),
+            np.arange(block_start[2], block_start[2] + output_chunk_shape[2]),
+            indexing='ij'
+        )).reshape(3, -1).T
 
-    def apply_affine_transform(affine_matrix, points):
-        ones = np.ones((points.shape[0], 1))
-        points_homogeneous = np.hstack([points, ones])
-        transformed_points = (affine_matrix @ points_homogeneous.T).T[:, :3]
-        return transformed_points
+        # print("reference", reference_points[:20])
+        # print("moving", moving_points[:20])
+        # print("output_coords", output_coords[:20])
+
+        # Map output coordinates back to input space using inverse interpolation
+        input_coords = griddata(
+            reference_points, moving_points, output_coords,
+            method='linear', fill_value=-1
+        )
+        # print("input_coords", input_coords[:20])
+
+        # Initialize the chunk
+        output_chunk = np.zeros(output_chunk_shape, dtype=input_zarr.dtype)
+
+        # Populate the output chunk
+        for i, coord in enumerate(input_coords):
+            int_coord = np.round(coord).astype(int)
+            # print(output_coords[i], int_coord)
+            if all(0 <= c < s for c, s in zip(int_coord, input_zarr.shape)):  # Check bounds
+                z, y, x = int_coord
+                val = input_zarr[z, y, x].compute()
+                if val > 0:
+                    print(z, y, x, ":", val)
+                output_chunk.ravel()[i] = val
+
+        return output_chunk
 
     # Get arguments
     args = get_args()
-    zarr_path = args.zarr_path  # Input OME-Zarr path
-    output_dir = args.output_dir  # Output directory for warped OME-Zarr
-    # tmp_dir = args.tmp_dir
+    zarr_path = args.zarr_path
+    atlas_zarr_path = args.atlas_zarr_path
+    output_dir = args.output_dir
     registration_json = args.registration_json
-    print_transformation = args.print_transformation
-    chunk_size = tuple(int(x) for x in args.chunk_size.split(','))
 
-    # Load points and calculate the affine transformation matrix
-    reference_points, moving_points = load_points(registration_json)
-    affine_matrix = compute_affine_transform(reference_points, moving_points)
-    inverse_affine_matrix = np.linalg.inv(affine_matrix)
+    scale_factors = (1,1,1)
 
-    if print_transformation:
-        print(inverse_affine_matrix.tolist())
-        return
+    # Load and scale points
+    reference_points, moving_points = load_and_scale_points(registration_json, scale_factors)
 
-    # Open input OME-Zarr and retrieve shape and dtype
-    zarr_store = parse_url(zarr_path).store
-    input_zarr_group = zarr.open(zarr_store, mode="r")
+    # Open input and atlas Zarr datasets
+    print("zarr_path", zarr_path)
+    multiscales = nz.from_ngff_zarr(zarr_path, validate=True)
+    input_zarr = multiscales.images[0].data
+    atlas_zarr_store = nz.from_ngff_zarr(atlas_zarr_path, validate=True)
+    atlas_zarr = atlas_zarr_store.images[0].data
 
-    # Access the specific dataset within the OME-Zarr structure
-    dataset_key = list(input_zarr_group.array_keys())[0]
-    input_zarr = input_zarr_group[dataset_key]
-    raw_shape = input_zarr.shape
+    # Access raw chunk data
+    # print(zarr_store)
+    #
+    # Find the coordinates where the value is not zero
+    # print(input_zarr.info)
+    print(f"Shape: {input_zarr.shape}")
+    print(f"Dtype: {input_zarr.dtype}")
+    print(f"Chunks: {input_zarr.chunks}")
 
-    # Initialize output Zarr store
-    def warp_data_in_raw_space(output_zarr_path):
-        # Create Zarr output store with the calculated transformed shape
-        store = parse_url(output_zarr_path, mode="w").store
-        root = zarr.group(store=store)
-        warped_zarr = root.zeros(shape=raw_shape, chunks=chunk_size, dtype=input_zarr.dtype, name="0")
+    # Define output dataset shape and chunk size
+    output_shape = np.ceil(np.array(atlas_zarr.shape) * scale_factors).astype(int)
+    chunk_size = (input_zarr.chunks[0][0], input_zarr.chunks[1][0],input_zarr.chunks[2][0])
+    output_path = os.path.join(output_dir, "warped_data.zarr")
+    output_store = zarr.DirectoryStore(output_path)
+    output_zarr = zarr.zeros(output_shape, chunks=chunk_size, dtype=input_zarr.dtype, store=output_store)
 
-        ones = np.ones((reference_points.shape[0], 1))
-        lookup_reference_points_homogeneous = np.hstack([reference_points, ones])
-        reference_points_affine = (affine_matrix @ lookup_reference_points_homogeneous.T).T
+    print("Atlas shape:", atlas_zarr.shape)
+    print("Input shape:", input_zarr.shape)
+    print("Output shape:", output_zarr.shape)
 
-        # Track total number of chunks for progress
-        total_chunks = (raw_shape[0] // chunk_size[0]) * (raw_shape[1] // chunk_size[1]) * (
-                    raw_shape[2] // chunk_size[2])
-        chunk_count = 0
+    # Loop over output chunks
+    for z in range(0, output_shape[0], chunk_size[0]):
+        for y in range(0, output_shape[1], chunk_size[1]):
+            for x in range(0, output_shape[2], chunk_size[2]):
+                block_start = (z, y, x)
+                output_chunk_shape = tuple(
+                    min(chunk_size[dim], output_shape[dim] - block_start[dim]) for dim in range(3)
+                )
+                print(f"Processing chunk at {block_start} with shape {output_chunk_shape}")
+                output_chunk = inverse_warp_chunk(block_start, reference_points, moving_points, input_zarr, output_chunk_shape)
+                output_zarr[z:z+output_chunk_shape[0], y:y+output_chunk_shape[1], x:x+output_chunk_shape[2]] = output_chunk
 
-        # Loop over chunks in transformed shape with correct boundary handling
-        for z in range(0, raw_shape[0], chunk_size[0]):
-            for y in range(0, raw_shape[1], chunk_size[1]):
-                for x in range(0, raw_shape[2], chunk_size[2]):
-                    # Print progress information
-                    chunk_count += 1
-                    print(
-                        f"Processing chunk {chunk_count}/{total_chunks}..")
-
-                    # Generate transformed coordinates for this chunk
-                    transformed_coords = np.array(np.meshgrid(
-                        np.arange(z, min(z + chunk_size[0], raw_shape[0])),
-                        np.arange(y, min(y + chunk_size[1], raw_shape[1])),
-                        np.arange(x, min(x + chunk_size[2], raw_shape[2])),
-                        indexing='ij'
-                    )).reshape(3, -1).T
-
-                    # Interpolate coordinates in raw space using griddata
-                    lookup_raw_coords = griddata(
-                        moving_points, reference_points_affine, transformed_coords, method='linear', fill_value=0
-                    )
-
-                    # Apply the affine transformation to each interpolated point
-                    final_coords_affine = lookup_raw_coords
-                    final_coords = np.round(final_coords_affine[:, :3]).astype(int)
-
-                    # Filter out-of-bounds coordinates
-                    valid_mask = (
-                            (final_coords[:, 0] >= 0) & (final_coords[:, 0] < raw_shape[0]) &
-                            (final_coords[:, 1] >= 0) & (final_coords[:, 1] < raw_shape[1]) &
-                            (final_coords[:, 2] >= 0) & (final_coords[:, 2] < raw_shape[2])
-                    )
-
-                    # Update valid coordinates for the transformed and raw space
-                    valid_transformed_coords = transformed_coords[valid_mask]
-                    valid_final_coords = final_coords[valid_mask]
-
-                    # Map coordinates back to the label data
-                    warped_zarr[valid_final_coords[:, 0],
-                                valid_final_coords[:, 1],
-                                valid_final_coords[:, 2]] = input_zarr[
-                        valid_transformed_coords[:, 0],
-                        valid_transformed_coords[:, 1],
-                        valid_transformed_coords[:, 2]
-                    ]
-
-        for z in range(0, raw_shape[0], chunk_size[0]):
-            for y in range(0, raw_shape[1], chunk_size[1]):
-                for x in range(0, raw_shape[2], chunk_size[2]):
-
-                    chunk = warped_zarr[z:z + chunk_size[0], y:y + chunk_size[1], x:x + chunk_size[2]]
-
-                    # Interpolate unset points based on set points using nearest neighbor interpolation
-                    mask = chunk != 0
-                    # print("mask", mask)
-                    missing_coords = np.array(np.nonzero(~mask)).T
-                    set_coords = np.array(np.nonzero(mask)).T
-                    if len(set_coords) == 0:
-                        continue
-                    # print("missing", missing_coords)
-                    # print("set", set_coords)
-                    set_values = chunk[set_coords[:, 0], set_coords[:, 1], set_coords[:, 2]]
-
-                    # Interpolate missing points
-                    interpolated_values = griddata(
-                        set_coords, set_values, missing_coords, method='linear'
-                    )
-                    warped_zarr[missing_coords[:, 0] + z, missing_coords[:, 1] + y, missing_coords[:,
-                                                                                    2] + x] = interpolated_values
-
-        # Store affine transformation metadata
-        warped_zarr.attrs['affine_transform'] = inverse_affine_matrix.tolist()
-        return store
-
-    # Output path for transformed OME-Zarr dataset
-    output_zarr_path = os.path.join(output_dir, "warped_data.zarr")
-    store = warp_data_in_raw_space(output_zarr_path)
+    print(f"Warping complete. Output saved to {output_path}.")
 
 
 setup(
     group="preprocessing",
     name="ome-zarr-raw-to-atlas",
-    version="0.1.0-SNAPSHOT",
+    version="0.2.0-SNAPSHOT",
     album_api_version="0.5.5",
-    title="OME-Zarr Raw to Atlas Warping",
-    description="Transforms and saves raw OME-Zarr data into atlas space using affine transformation.",
+    title="OME-Zarr Raw to Scaled Atlas Warping",
+    description="Transforms raw OME-Zarr data into atlas space using Dask for chunked warping.",
     solution_creators=["Deborah Schmidt"],
-    tags=["image processing", "ome-zarr"],
+    tags=["image processing", "ome-zarr", "dask", "zarr"],
     license="MIT",
     args=[
         {"name": "zarr_path", "type": "string", "description": "Path to the input OME-Zarr dataset.", "required": True},
-        {"name": "output_dir", "type": "string", "description": "Output directory for the OME-ZARR dataset.", "required": True},
-        {"name": "registration_json", "type": "string", "description": "Path to the registration JSON file.", "required": True},
-        {"name": "chunk_size", "type": "string", "default": "512,512,512", "description": "Chunk size as comma-separated integers."},
-        {
-            "name": "print_transformation",
-            "type": "boolean",
-            "default": False,
-            "description": "Instead of converting the data, simply print the transformation matrix from input to output ZARR.",
-        }
+        {"name": "atlas_zarr_path", "type": "string", "description": "Path to the Atlas OME-Zarr dataset.",
+         "required": True},
+        {"name": "output_dir", "type": "string", "description": "Output directory for the OME-ZARR dataset.",
+         "required": True},
+        {"name": "registration_json", "type": "string", "description": "Path to the registration JSON file.",
+         "required": True},
     ],
     run=run,
     dependencies={'environment_file': env_file}

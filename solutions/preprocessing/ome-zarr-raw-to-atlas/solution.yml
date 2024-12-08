@@ -4,6 +4,10 @@ args:
   name: zarr_path
   required: true
   type: string
+- description: Path to the Atlas OME-Zarr dataset.
+  name: atlas_zarr_path
+  required: true
+  type: string
 - description: Output directory for the OME-ZARR dataset.
   name: output_dir
   required: true
@@ -12,18 +16,9 @@ args:
   name: registration_json
   required: true
   type: string
-- default: 512,512,512
-  description: Chunk size as comma-separated integers.
-  name: chunk_size
-  type: string
-- default: false
-  description: Instead of converting the data, simply print the transformation matrix
-    from input to output ZARR.
-  name: print_transformation
-  type: boolean
 changelog: null
-description: Transforms and saves raw OME-Zarr data into atlas space using affine
-  transformation.
+description: Transforms raw OME-Zarr data into atlas space using Dask for chunked
+  warping.
 group: preprocessing
 license: MIT
 name: ome-zarr-raw-to-atlas
@@ -32,6 +27,8 @@ solution_creators:
 tags:
 - image processing
 - ome-zarr
-timestamp: '2024-11-26T10:15:31.846644'
-title: OME-Zarr Raw to Atlas Warping
-version: 0.1.0-SNAPSHOT
+- dask
+- zarr
+timestamp: '2024-12-08T18:18:00.035036'
+title: OME-Zarr Raw to Scaled Atlas Warping
+version: 0.2.0-SNAPSHOT
