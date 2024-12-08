@@ -71,9 +71,10 @@ def run():
         output_chunk = np.zeros(output_chunk_shape, dtype=input_zarr.dtype)
 
         # Filter valid input coordinates (within bounds of input_zarr)
-        valid_mask = np.all((input_coords >= 0) & (input_coords < np.array(input_zarr.shape)), axis=1)
+        int_input_coords = np.round(input_coords).astype(int)
+        valid_mask = np.all((int_input_coords >= 0) & (int_input_coords < np.array(input_zarr.shape)), axis=1)
         valid_output_coords = output_coords[valid_mask]
-        valid_input_coords = np.round(input_coords[valid_mask]).astype(int)
+        valid_input_coords = int_input_coords[valid_mask]
 
         # Fetch a slice of the input dataset corresponding to the valid coordinates
         if valid_input_coords.size > 0:
