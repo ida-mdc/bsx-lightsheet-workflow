@@ -58,30 +58,41 @@ def run():
             indexing='ij'
         )).reshape(3, -1).T
 
-        # print("reference", reference_points[:20])
-        # print("moving", moving_points[:20])
-        # print("output_coords", output_coords[:20])
+        print("output_coords", output_coords[:10])
 
         # Map output coordinates back to input space using inverse interpolation
         input_coords = griddata(
             reference_points, moving_points, output_coords,
             method='linear', fill_value=-1
         )
-        # print("input_coords", input_coords[:20])
+        print("input_coords", input_coords[:10])
 
         # Initialize the chunk
         output_chunk = np.zeros(output_chunk_shape, dtype=input_zarr.dtype)
 
-        # Populate the output chunk
-        for i, coord in enumerate(input_coords):
-            int_coord = np.round(coord).astype(int)
-            # print(output_coords[i], int_coord)
-            if all(0 <= c < s for c, s in zip(int_coord, input_zarr.shape)):  # Check bounds
-                z, y, x = int_coord
-                val = input_zarr[z, y, x].compute()
-                # if val > 0:
-                #     print(z, y, x, ":", val)
-                output_chunk.ravel()[i] = val
+        # Filter valid input coordinates (within bounds of input_zarr)
+        valid_mask = np.all((input_coords >= 0) & (input_coords < np.array(input_zarr.shape)), axis=1)
+        valid_output_coords = output_coords[valid_mask]
+        valid_input_coords = np.round(input_coords[valid_mask]).astype(int)
+
+        # Fetch a slice of the input dataset corresponding to the valid coordinates
+        if valid_input_coords.size > 0:
+            z_min, y_min, x_min = valid_input_coords.min(axis=0)
+            z_max, y_max, x_max = valid_input_coords.max(axis=0) + 1
+
+            # Load the input slice once
+            input_slice = input_zarr[z_min:z_max, y_min:y_max, x_min:x_max].compute()
+
+            # Map input values to the output chunk
+            relative_coords = valid_input_coords - np.array([z_min, y_min, x_min])
+            output_values = input_slice[relative_coords[:, 0], relative_coords[:, 1], relative_coords[:, 2]]
+
+            # Flatten valid output coordinates and populate the output chunk
+            flat_output_indices = np.ravel_multi_index((valid_output_coords[:, 0] - block_start[0],
+                                                        valid_output_coords[:, 1] - block_start[1],
+                                                        valid_output_coords[:, 2] - block_start[2]),
+                                                       dims=output_chunk_shape)
+            output_chunk.ravel()[flat_output_indices] = output_values
 
         return output_chunk
 
@@ -92,6 +103,7 @@ def run():
     output_dir = args.output_dir
     registration_json = args.registration_json
     scale_factors = [float(x) for x in args.atlas_scale.split(',')]
+    chunks = [int(x) for x in args.chunks.split(',')]
 
     # Load and scale points
     reference_points, moving_points = load_and_scale_points(registration_json, scale_factors)
@@ -114,7 +126,7 @@ def run():
 
     # Define output dataset shape and chunk size
     output_shape = np.ceil(np.array(atlas_zarr.shape) * scale_factors).astype(int)
-    chunk_size = (input_zarr.chunks[0][0], input_zarr.chunks[1][0],input_zarr.chunks[2][0])
+    chunk_size = chunks
     output_path = os.path.join(output_dir, "warped_data.zarr")
     output_store = zarr.DirectoryStore(output_path)
     output_zarr = zarr.zeros(output_shape, chunks=chunk_size, dtype=input_zarr.dtype, store=output_store)
@@ -161,6 +173,12 @@ setup(
             "type": "string",
             "default": "1.0,1.0,1.0",
             "description": "Output size relative to atlas as comma-separated floats (e.g., 2.0,2.0,2.0).",
+        },
+        {
+            "name": "chunks",
+            "type": "string",
+            "default": "64,64,64",
+            "description": "Chunk size, comma separated",
         },
     ],
     run=run,
