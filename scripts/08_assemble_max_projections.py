@@ -31,7 +31,7 @@ def _rgb(color: str):
         "green":   (0, 255, 0),
         "white":   (255, 255, 255),
     }
-    return table.get(color.lower(), (255, 255, 255))
+    return table.get(str(color).lower(), (255, 255, 255))
 
 def make_labels_rgba(shape_hw, labels_xy_text, rel_size=0.015):
     """
@@ -105,10 +105,12 @@ def normalize_global(img: np.ndarray, lo: float, hi: float) -> np.ndarray:
 def colorize(gray01: np.ndarray, color: str) -> np.ndarray:
     g = (np.clip(gray01, 0.0, 1.0) * 255.0).astype(np.uint8)
     z = np.zeros_like(g, dtype=np.uint8)
+    color = str(color).lower()
     if color == "cyan":     return np.stack([z, g, g], axis=-1)
     if color == "magenta":  return np.stack([g, z, g], axis=-1)
     if color == "yellow":   return np.stack([g, g, z], axis=-1)
-    return np.stack([z, g, z], axis=-1)  # fallback green
+    if color == "green":    return np.stack([z, g, z], axis=-1)
+    return np.stack([g, g, g], axis=-1)  # fallback white/gray
 
 def screen_blend(a_rgb: np.ndarray, b_rgb: np.ndarray) -> np.ndarray:
     a = a_rgb.astype(np.float32) / 255.0
@@ -168,6 +170,19 @@ def detect_axis(path: Path) -> str | None:
     m = re.search(r'_(xy|yz|xz)(?=(_|\.|$))', s)
     return m.group(1) if m else None
 
+def parse_kv_csv(s: str) -> dict:
+    """Parse 'k1:v1,k2:v2' into dict."""
+    d = {}
+    if not s:
+        return d
+    for part in s.split(','):
+        part = part.strip()
+        if not part or ':' not in part:
+            continue
+        k, v = part.split(':', 1)
+        d[k.strip()] = v.strip()
+    return d
+
 # ------------------------------- main ------------------------------------
 
 def main():
@@ -179,9 +194,13 @@ def main():
     ap.add_argument("--out-dir", required=True, help="Output subfolder (created inside projections-root)")
     ap.add_argument("--border-keywords", default="labels,border,borders",
                     help="Comma list of substrings to detect border/label images.")
-    # NEW: text sizing & font
+    # text sizing & font
     ap.add_argument("--title-rel-size", type=float, default=0.12, help="Title text size as fraction of image height")
     ap.add_argument("--label-rel-size", type=float, default=0.045, help="Region label size as fraction of image height")
+    # NEW: naming & colors are provided by Nextflow
+    ap.add_argument("--plane-labels", default="", help="CSV: xy:NAME,yz:NAME,xz:NAME")
+    ap.add_argument("--dataset-colors", default="", help="CSV: DsName:color,DsName:color")
+
     args = ap.parse_args()
 
     root = Path(args.projections_root)
@@ -197,10 +216,14 @@ def main():
     assert len(ds_ids) == len(ds_names), "dataset-ids and dataset-names must have same length"
 
     name_by_id = dict(zip(ds_ids, ds_names))
-    color_by_name = { "BsxKO": "cyan", "BsxQ159K": "magenta", "BsxWT": "yellow" }
     border_keys = [k.strip().lower() for k in args.border_keywords.split(",") if k.strip()]
     AXES = ("xy","yz","xz")
-    PLANE = {"xy": "transverse", "yz": "coronal", "xz": "sagittal"}
+
+    plane_by_slice = parse_kv_csv(args.plane_labels)
+    if not plane_by_slice:
+        plane_by_slice = {"xy": "sagittal", "yz": "coronal", "xz": "transverse"}
+
+    color_by_name = parse_kv_csv(args.dataset_colors)  # may be empty; handled with defaults later
 
     # composites[axis][cidx][ds_id] = 2D float32 (max across regions)
     composites = {ax: {cidx: {} for cidx in range(len(channels))} for ax in AXES}
@@ -264,7 +287,6 @@ def main():
                 composites[ax][cidx][ds_id] = base
 
         # Build overlays once per axis (independent of channel)
-        # Prefer files that look like borders/labels for this axis
         for ax in AXES:
             if borders_rgba[ax] is None or labels_rgba[ax] is None:
                 bfiles = [p for p in all_imgs
@@ -295,14 +317,8 @@ def main():
                         if n == 0:
                             continue
 
-                        # component sizes (index 0 is background)
-                        counts = np.bincount(labeled.ravel())
-                        # centers: list of (y, x) tuples for labels 1..n
                         centers = center_of_mass(bw, labeled, index=list(range(1, n + 1)))
-
                         for idx, (cy, cx) in enumerate(centers, start=1):
-
-                            # clamp to image bounds
                             x = float(np.clip(cx, 0, H_W_ref[1] - 1))
                             y = float(np.clip(cy, 0, H_W_ref[0] - 1))
                             pts.append((x, y, region))
@@ -339,9 +355,8 @@ def main():
 
     # ---------- 4) write per-dataset panels (per axis) ----------
     for ax in AXES:
-        plane = PLANE[ax]                         # transverse/coronal/sagittal
+        plane = plane_by_slice.get(ax, ax)
         out_panels = (out_panels_root)
-
         out_panels.mkdir(parents=True, exist_ok=True)
         for cidx in range(len(channels)):
             if (ax,cidx) not in norms:
@@ -360,7 +375,7 @@ def main():
 
     # ---------- 5) pairwise comparisons per (axis,channel) ----------
     for ax in AXES:
-        plane = PLANE[ax]
+        plane = plane_by_slice.get(ax, ax)
         out_comps = (out_comps_root)
         out_comps.mkdir(parents=True, exist_ok=True)
         for cidx in range(len(channels)):

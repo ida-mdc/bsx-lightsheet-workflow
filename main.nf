@@ -49,6 +49,9 @@ params.dataset_map                   = ['G5111-S4': 'BsxKO', 'G5182-S1': 'BsxQ15
 
 params.atlas_overlay_threshold = 0.08
 
+// --- NEW: single source of truth for direction names & dataset colors ---
+params.axis_to_plane  = ['X':'coronal', 'Y':'transverse', 'Z':'sagittal']
+params.dataset_colors = ['BsxKO':'cyan', 'BsxQ159K':'magenta', 'BsxWT':'yellow']
 
 // ----------------------------------------------------
 // -- Workflow
@@ -140,9 +143,8 @@ workflow {
 
     assemble_projection_panels( ch_proj_ready )
 
-
     // --- Plane & channel helpers ---
-    def planeMap = ['X':'coronal', 'Y':'transverse', 'Z':'sagittal']
+    // use params.axis_to_plane everywhere
     def slugify  = { s -> s.replaceAll(/[^A-Za-z0-9._-]+/, "_") }
 
     def ch_channel_info = Channel
@@ -150,7 +152,7 @@ workflow {
       .map { i -> tuple(i, params.channels[i], slugify(params.channels[i])) }
 
     // --- Create data videos (with plane + channel names) ---
-    def ch_slices_plane = ch_slices.map { d, a, p -> tuple(d, a, planeMap[a], p) }
+    def ch_slices_plane = ch_slices.map { d, a, p -> tuple(d, a, params.axis_to_plane[a], p) }
 
     // (dataset, axis, plane, slices_dir, ch_index, ch_name, ch_slug)
     def ch_videos_in = ch_slices_plane
@@ -166,7 +168,7 @@ workflow {
       .combine(Channel.from(params.render_axes))
       .combine(Channel.from(0 ..< params.channels.size()))
       .map { d, a, i ->
-        def plane   = planeMap[a]
+        def plane   = params.axis_to_plane[a]
         def ch_name = params.channels[i]
         def ch_slug = slugify(ch_name)
         def p = file("${params.video_out_dir}/${d}_${plane}_${params.crop_region}_${ch_slug}.mp4")
@@ -179,13 +181,13 @@ workflow {
     def ch_videos = create_videos.out.mix(ch_existing_videos)
 
     // --- Create atlas videos (carry plane) ---
-    def ch_atlas_slices_with_plane = ch_atlas_slices.map { a, p -> tuple(a, planeMap[a], p) }
+    def ch_atlas_slices_with_plane = ch_atlas_slices.map { a, p -> tuple(a, params.axis_to_plane[a], p) }
     create_atlas_videos( ch_atlas_slices_with_plane )
 
     // Existing atlas videos discovered by expectation
     def ch_existing_atlas_videos = Channel.from(params.render_axes)
       .map { a ->
-        def plane = planeMap[a]
+        def plane = params.axis_to_plane[a]
         def p = file("${params.video_out_dir}/${params.crop_region}_atlas_${plane}.mp4")
         tuple(plane, p)
       }
@@ -447,7 +449,6 @@ process generate_masked_projections {
     !file("${params.projection_out_dir}/${dataset}").exists()
 
     script:
-    // This script name must match the file you saved from our previous conversation
     """
     python -u ${baseDir}/scripts/08_max_projections_regions.py \\
         --raw-path "${warped_zarr}/warped_data.zarr" \\
@@ -549,27 +550,27 @@ process create_comparison_video {
   when:
   !file("${params.comparison_out_dir}/${ds1_name}_${ds2_name}_${plane}_${ch_slug}.mp4").exists()
 
-
   script:
   def out_name = "${ds1_name}_${ds2_name}_${plane}_${ch_slug}.mp4"
   def crf      = params.video_crf
   def fontsize = params.video_comp_fontsize
 
-  def ds1_color_txt = ""; def ds1_color_filt = ""
-  def ds2_color_txt = ""; def ds2_color_filt = ""
-  if (ds1_name == "BsxKO" && ds2_name == "BsxQ159K") {
-    ds1_color_txt = "cyan";    ds1_color_filt = "r=0:g=val:b=val"
-    ds2_color_txt = "magenta"; ds2_color_filt = "r=val:g=0:b=val"
-  } else if (ds1_name == "BsxKO" && ds2_name == "BsxWT") {
-    ds1_color_txt = "cyan";    ds1_color_filt = "r=0:g=val:b=val"
-    ds2_color_txt = "yellow";  ds2_color_filt = "r=val:g=val:b=0"
-  } else if (ds1_name == "BsxQ159K" && ds2_name == "BsxWT") {
-    ds1_color_txt = "magenta"; ds1_color_filt = "r=val:g=0:b=val"
-    ds2_color_txt = "yellow";  ds2_color_filt = "r=val:g=val:b=0"
-  } else {
-    ds1_color_txt = "green";   ds1_color_filt = "r=0:g=val:b=0"
-    ds2_color_txt = "magenta"; ds2_color_filt = "r=val:g=0:b=val"
-  }
+  // Single source of truth for colors
+  def c1 = params.dataset_colors[ds1_name] ?: 'green'
+  def c2 = params.dataset_colors[ds2_name] ?: 'magenta'
+
+  // Map color name → lutrgb expression (grayscale → pseudo-RGB)
+  def lut = [
+    'cyan':    'r=0:g=val:b=val',
+    'magenta': 'r=val:g=0:b=val',
+    'yellow':  'r=val:g=val:b=0',
+    'green':   'r=0:g=val:b=0',
+    'white':   'r=val:g=val:b=val'
+  ]
+  def ds1_color_txt  = c1
+  def ds1_color_filt = lut[c1] ?: 'r=val:g=val:b=val'
+  def ds2_color_txt  = c2
+  def ds2_color_filt = lut[c2] ?: 'r=val:g=val:b=val'
 
   def ds1_name_esc = ds1_name.replaceAll("'", "\\\\'")
   def ds2_name_esc = ds2_name.replaceAll("'", "\\\\'")
@@ -641,6 +642,20 @@ process assemble_projection_panels {
     def ds_names = params.dataset_names.join(',')
     def chans    = params.channels.join(',')
 
+    // Map for PNG titles & overlays in Python
+    def ds_colors_str = params.dataset_names
+        .collect { n -> "${n}:${params.dataset_colors[n]}" }
+        .join(',')
+
+    // 2D slice keys → plane labels used by the Python script
+    // xy corresponds to Z, yz→X, xz→Y
+    def plane_labels = [
+      'xy': params.axis_to_plane['Z'],
+      'yz': params.axis_to_plane['X'],
+      'xz': params.axis_to_plane['Y']
+    ]
+    def plane_labels_str = plane_labels.collect { k, v -> "${k}:${v}" }.join(',')
+
     """
     set -e
 
@@ -653,9 +668,12 @@ process assemble_projection_panels {
     --dataset-names "${ds_names}" \\
     --channels "${chans}" \\
     --out-dir "panels" \\
+    --plane-labels "${plane_labels_str}" \\
+    --dataset-colors "${ds_colors_str}" \\
     --title-rel-size 0.08 --label-rel-size 0.02
 
     echo "Produced:"
     find panels -maxdepth 2 -type f -print | sed 's/^/  /'
 """
 }
+
