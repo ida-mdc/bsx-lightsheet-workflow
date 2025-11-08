@@ -1,0 +1,661 @@
+// ----------------------------------------------------
+// -- Pipeline parameters
+// ----------------------------------------------------
+params.data_root           = "${baseDir}/data/LifeCanvas_Raw"
+params.results_root        = "${baseDir}/results"
+params.datasets            = ["G5111-S4", "G5182-S1", "G5217-S5"]
+params.channels            = ["488nm_NeuN", "647nm_cFOS", "561nm_tdTomato"]
+params.voxel_size          = "4.0,1.8,1.8"
+params.chunk_size          = "32,128,128"
+
+// -- Parameters for Atlas Warping
+params.atlas_results_root  = "${params.results_root}/03_Atlas_Space_Warped"
+params.reg_base            = "${baseDir}/data/LifeCanvas_Analysis/Treier Json Detection 05062022"
+params.atlas_scale         = "1.0,1.0,1.0"
+params.registration_scale  = "10.0,10.0,10.0"
+params.atlas_out_name      = "scale10.zarr"
+params.atlas_chunks        = "128,256,256"
+
+// -- Parameters for Atlas Creation
+params.atlas_nrrd          = "${baseDir}/data/annotation_10.nrrd"
+params.atlas_zarr_path     = "${params.results_root}/02_Atlas_Zarr/atlas_ccf_2p5um.zarr"
+params.atlas_upsample      = "4,4,4"
+params.atlas_base_voxel    = "10,10,10"
+params.atlas_chunk_size    = "64,256,256"
+
+// -- Parameters for Render Steps
+params.render_axes         = ['X', 'Y', 'Z']
+params.render_out_dir      = "${params.results_root}/04_Atlas_Space_Slices"
+params.render_csv          = "${baseDir}/data/structure_tree_safe_2017.csv"
+params.crop_region         = "HY"
+params.border_thickness    = 1
+params.text_size           = 12
+
+// -- Parameters for Video Step
+params.video_out_dir       = "${params.results_root}/05_Atlas_Space_Slices_Videos"
+params.video_framerate     = 25
+params.video_crf           = 18
+
+// -- Parameters for Projections Step
+params.projection_out_dir  = "${params.results_root}/08_Atlas_Space_Projections"
+params.projection_regions  = "DMH,PH,TU,TM" // Regions to generate projections for
+
+// --- Parameters for Comparison Videos ---
+params.comparison_out_dir            = "${params.results_root}/06_Atlas_Space_Video_Comparisons"
+params.comparison_atlas_overlay_dir  = "${params.results_root}/07_Atlas_Space_Video_Comparisons_Atlas"
+params.video_comp_fontsize           = 62
+params.dataset_names                 = ["BsxKO", "BsxQ159K", "BsxWT"] // Must match order of params.datasets
+params.dataset_map                   = ['G5111-S4': 'BsxKO', 'G5182-S1': 'BsxQ159K', 'G5217-S5': 'BsxWT']
+
+params.atlas_overlay_threshold = 0.08
+
+
+// ----------------------------------------------------
+// -- Workflow
+// ----------------------------------------------------
+
+workflow {
+
+    // --- Atlas Creation ---
+    def ch_atlas_from_process = create_atlas_zarr( file(params.atlas_nrrd) )
+    def ch_existing_atlas     = Channel.value( file(params.atlas_zarr_path) )
+                                       .filter { p -> p.exists() }
+    def ch_atlas              = ch_atlas_from_process.mix( ch_existing_atlas )
+
+    // --- Common input channels ---
+    def ch_datasets = Channel.from(params.datasets)
+    def ch_axes     = Channel.from(params.render_axes)
+    def ch_csv      = Channel.value( file(params.render_csv) )
+
+    // --- OME-Zarr Conversion ---
+    ch_data = ch_datasets
+        .map { d ->
+            def channel_paths = params.channels.collect { ch -> file("${params.data_root}/${d}/${ch}") }
+            [ d, channel_paths ]
+        }
+
+    ome_zarr_conversion(ch_data)
+
+    def ch_existing_ome = ch_datasets
+        .map    { d -> tuple(d, file("${params.results_root}/01_OME-ZARR_Conversion/${d}.ome.zarr")) }
+        .filter { d, p -> p.exists() }
+
+    def ch_ome_for_warp = ch_existing_ome.mix( ome_zarr_conversion.out )
+
+    // --- Atlas Warping ---
+    warp_to_atlas( ch_ome_for_warp.combine(ch_atlas) )
+
+    def ch_existing_warped = ch_datasets
+        .map    { d -> tuple(d, file("${params.atlas_results_root}/${d}/${params.atlas_out_name}")) }
+        .filter { d, p -> p.exists() }
+
+    def ch_warped_final = warp_to_atlas.out.mix( ch_existing_warped )
+
+    // --- Render warped data slices ---
+    def ch_render_in = ch_warped_final
+        .combine(ch_axes)
+        .combine(ch_atlas)
+        .combine(ch_csv)
+
+    def ch_rendered = render_data_slices( ch_render_in )
+
+    def ch_existing_slices = ch_datasets
+        .combine(ch_axes)
+        .map    { d, a -> tuple(d, a, file("${params.render_out_dir}/${d}/${a}")) }
+        .filter { d, a, p -> p.exists() }
+
+    def ch_slices = ch_rendered.mix( ch_existing_slices )
+
+    // --- Render atlas borders for atlas videos ---
+    def ch_atlas_borders_in = ch_axes
+        .combine(ch_atlas)
+        .combine(ch_csv)
+
+    def ch_atlas_borders_out = render_atlas_borders( ch_atlas_borders_in )
+
+    def ch_existing_atlas_slices = ch_axes
+        .map    { a -> tuple(a, file("${params.render_out_dir}/${params.crop_region}_borders/${a}")) }
+        .filter { a, p -> p.exists() }
+
+    def ch_atlas_slices = ch_atlas_borders_out.mix( ch_existing_atlas_slices )
+
+    // --- Generate Masked Projections ---
+    def ch_projections_in = ch_warped_final
+        .combine(ch_atlas)
+        .combine(ch_csv)
+
+    generate_masked_projections( ch_projections_in )
+
+
+    def ch_proj_dirs_new = generate_masked_projections.out.map { ds, p -> p }
+
+    // … or if projections already exist on disk
+    def ch_proj_dirs_existing = Channel
+      .from(params.datasets)
+      .map    { d -> file("${params.projection_out_dir}/${d}") }
+      .filter { it.exists() }
+
+    // run once after either source closes
+    def ch_proj_ready = ch_proj_dirs_new.mix(ch_proj_dirs_existing).collect()
+
+    assemble_projection_panels( ch_proj_ready )
+
+
+    // --- Plane & channel helpers ---
+    def planeMap = ['X':'coronal', 'Y':'transverse', 'Z':'sagittal']
+    def slugify  = { s -> s.replaceAll(/[^A-Za-z0-9._-]+/, "_") }
+
+    def ch_channel_info = Channel
+      .from(0 ..< params.channels.size())
+      .map { i -> tuple(i, params.channels[i], slugify(params.channels[i])) }
+
+    // --- Create data videos (with plane + channel names) ---
+    def ch_slices_plane = ch_slices.map { d, a, p -> tuple(d, a, planeMap[a], p) }
+
+    // (dataset, axis, plane, slices_dir, ch_index, ch_name, ch_slug)
+    def ch_videos_in = ch_slices_plane
+      .combine(ch_channel_info)
+      .map { d, a, plane, slices_dir, ch_idx, ch_name, ch_slug ->
+        tuple(d, a, plane, slices_dir, ch_idx, ch_name, ch_slug)
+      }
+
+    create_videos( ch_videos_in )
+
+    // Existing data videos discovered by expectation
+    def ch_existing_videos = Channel.from(params.datasets)
+      .combine(Channel.from(params.render_axes))
+      .combine(Channel.from(0 ..< params.channels.size()))
+      .map { d, a, i ->
+        def plane   = planeMap[a]
+        def ch_name = params.channels[i]
+        def ch_slug = slugify(ch_name)
+        def p = file("${params.video_out_dir}/${d}_${plane}_${params.crop_region}_${ch_slug}.mp4")
+        // SAME 7-field shape as create_videos.out:
+        tuple(d, a, plane, i, ch_name, ch_slug, p)
+      }
+      .filter { d, a, plane, idx, ch_name, ch_slug, p -> p.exists() }
+
+    // Mix new and existing data videos
+    def ch_videos = create_videos.out.mix(ch_existing_videos)
+
+    // --- Create atlas videos (carry plane) ---
+    def ch_atlas_slices_with_plane = ch_atlas_slices.map { a, p -> tuple(a, planeMap[a], p) }
+    create_atlas_videos( ch_atlas_slices_with_plane )
+
+    // Existing atlas videos discovered by expectation
+    def ch_existing_atlas_videos = Channel.from(params.render_axes)
+      .map { a ->
+        def plane = planeMap[a]
+        def p = file("${params.video_out_dir}/${params.crop_region}_atlas_${plane}.mp4")
+        tuple(plane, p)
+      }
+      .filter { plane, p -> p.exists() }
+
+    // --- File-driven discovery (after renames/symlinks) ---
+    // Comparison videos on disk: <Ds1>_<Ds2>_(sagittal|coronal|transverse)_<chslug>.mp4
+    def compRegex = ~/^(.+?)_(.+?)_(sagittal|coronal|transverse)_([A-Za-z0-9._-]+)\.mp4$/
+    def ch_existing_comp_videos_direct = Channel
+      .fromPath("${params.comparison_out_dir}/*.mp4")
+      .map { f ->
+        def fname = f.getFileName().toString()
+        def m = (fname =~ compRegex)
+        m ? tuple(m[0][1], m[0][2], m[0][3], m[0][4], f) : null
+      }
+      .filter { it != null }
+
+    // Atlas videos on disk: <REGION>_atlas_(sagittal|coronal|transverse).mp4
+    def atlasRegex = ~('^' + params.crop_region + '_atlas_(sagittal|coronal|transverse)\\.mp4$')
+    def ch_existing_atlas_videos_direct = Channel
+      .fromPath("${params.video_out_dir}/${params.crop_region}_atlas_*.mp4")
+      .map { f ->
+        def fname = f.getFileName().toString()
+        def m = (fname =~ atlasRegex)
+        m ? tuple(m[0][1], f) : null    // (plane, file)
+      }
+      .filter { it != null }
+
+    // Mix new + expected + file-driven atlas videos
+    def ch_atlas_videos = create_atlas_videos.out
+      .mix(ch_existing_atlas_videos)
+      .mix(ch_existing_atlas_videos_direct)
+
+    // --- Build comparison pairs (same plane & channel); A<B uniqueness ---
+    def ch_video_pairs = ch_videos.combine(ch_videos)
+      .filter { d1, a1, pl1, i1, n1, s1, f1,
+                d2, a2, pl2, i2, n2, s2, f2 ->
+        pl1 == pl2 && s1 == s2 && d1 < d2
+      }
+      .map { ds1_id, ax1, plane, ch_idx1, ch_name1, ch_slug, vid1,
+             ds2_id, ax2, plane2, ch_idx2, ch_name2, ch_slug2, vid2 ->
+        tuple(ds1_id, ds2_id, plane, ch_slug, vid1, vid2,
+              params.dataset_map[ds1_id], params.dataset_map[ds2_id], ch_name1)
+      }
+
+    // Create missing comparison videos
+    create_comparison_video( ch_video_pairs )
+
+    def ch_overlay_targets = Channel
+      .fromPath("${params.comparison_out_dir}/*.mp4")
+      .map { f ->
+        def m = (f.getFileName().toString() =~ compRegex)
+        if (!m) return null
+        def ds1   = m[0][1]
+        def ds2   = m[0][2]
+        def plane = m[0][3]
+        def ch    = m[0][4]
+        def atlas = file("${params.video_out_dir}/${params.crop_region}_atlas_${plane}.mp4")
+        if (!atlas.exists()) return null
+        tuple(ds1, ds2, plane, ch, f, atlas)
+      }
+      .filter { it != null }
+      .distinct()
+
+    overlay_atlas_on_comparison( ch_overlay_targets )
+}
+
+// ----------------------------------------------------
+// -- Steps
+// ----------------------------------------------------
+
+process ome_zarr_conversion {
+    label 'high_resources'
+    tag "$dataset"
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir "${params.results_root}/01_OME-ZARR_Conversion", mode: 'copy'
+
+    input:
+    tuple val(dataset), path(channel_dirs)
+
+    output:
+    tuple val(dataset), path("${dataset}.ome.zarr")
+
+    when:
+    !file("${params.results_root}/01_OME-ZARR_Conversion/${dataset}.ome.zarr").exists()
+
+    script:
+    // Use .zip and .collect for a cleaner, more robust way to build args
+    def channel_args_str = params.channels.zip(channel_dirs).collect { ch, dir ->
+        "--channel \"${ch}\" \"${dir.name}\""
+    }.join(' ')
+    
+    """
+    python -u ${baseDir}/scripts/01_convert_tiff_to_zarr.py \\
+        ${channel_args_str} \\
+        "${dataset}.raw.zarr" \\
+        "${dataset}.ome.zarr" \\
+        --voxel-size ${params.voxel_size} \\
+        --chunk-size ${params.chunk_size} \\
+        --overwrite
+
+    ls -alh "${dataset}.ome.zarr" || true
+    """
+}
+
+process create_atlas_zarr {
+    label 'medium_resources'
+    tag "create_atlas_zarr"
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir file(params.atlas_zarr_path).getParent(), mode: 'copy'
+
+    input:
+    path(atlas_nrrd)
+
+    output:
+    path( file(params.atlas_zarr_path).getName() )
+
+    when:
+    !file("${params.atlas_zarr_path}").exists()
+
+    script:
+    def out_name = file(params.atlas_zarr_path).getName()
+    """
+    python -u ${baseDir}/scripts/02_atlas_to_zarr.py \\
+        "${atlas_nrrd}" \\
+        "${out_name}" \\
+        --upsample ${params.atlas_upsample} \\
+        --base-voxel-size ${params.atlas_base_voxel} \\
+        --chunk-size ${params.atlas_chunk_size} \\
+        --overwrite
+    """
+}
+
+process warp_to_atlas {
+    label 'high_resources'
+    tag "$dataset"
+    cpus 12
+    memory '128.GB'
+    time '48.h'
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir "${params.atlas_results_root}", mode: 'copy'
+
+    input:
+    tuple val(dataset), path(input_zarr), path(atlas_zarr)
+
+    output:
+    tuple val(dataset), path("${dataset}/${params.atlas_out_name}")
+
+    when:
+    !file("${params.atlas_results_root}/${dataset}/${params.atlas_out_name}").exists()
+
+    script:
+    def sample_us = dataset.replace('-', '_')
+    def reg_json  = "${params.reg_base}/Treier_${sample_us}/atlas_registration.json"
+    def out_dir   = "${dataset}/${params.atlas_out_name}"
+
+    """
+    export OMP_NUM_THREADS=${task.cpus}
+    export OPENBLAS_NUM_THREADS=${task.cpus}
+    export MKL_NUM_THREADS=${task.cpus}
+    export NUMEXPR_NUM_THREADS=${task.cpus}
+
+    echo "==> Dataset: ${dataset}"
+    echo "    zarr_path: ${input_zarr}"
+    echo "    registration_json: ${reg_json}"
+    echo "    output_dir: ${out_dir}"
+    echo "    atlas_zarr_path: ${atlas_zarr}"
+    echo "    atlas_scale: ${params.atlas_scale}"
+    echo "    chunks: ${params.atlas_chunks}"
+
+    python -u ${baseDir}/scripts/03_warp_raw_to_atlas.py \\
+        --zarr-path "${input_zarr}" \\
+        --registration-json "${reg_json}" \\
+        --output-dir "${out_dir}" \\
+        --atlas-zarr-path "${atlas_zarr}" \\
+        --registration-scale "${params.registration_scale}" \\
+        --ref-order "yxz" \\
+        --mov-order "zyx" \\
+        --chunks "${params.atlas_chunks}"
+
+    echo "Contents after write:"
+    ls -alh "${out_dir}" || true
+    """
+}
+
+process render_atlas_borders {
+    label 'high_resources'
+    tag "render_atlas_${params.crop_region}_${axis}"
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir "${params.render_out_dir}", mode: 'copy'
+
+    input:
+    tuple val(axis), path(atlas_zarr), path(csv_file)
+
+    output:
+    tuple val(axis), path("${params.crop_region}_borders/${axis}")
+
+    when:
+    !file("${params.render_out_dir}/${params.crop_region}_borders/${axis}").exists()
+
+    script:
+    def out_dir = "${params.crop_region}_borders/${axis}"
+    """
+    python -u ${baseDir}/scripts/04_render_atlas_border_slices.py \\
+        --labels-path "${atlas_zarr}" \\
+        --csv-path "${csv_file}" \\
+        --output-dir "${out_dir}" \\
+        --crop-region "${params.crop_region}" \\
+        --prefix "${params.crop_region}_atlas" \\
+        --cache-dir "${params.render_out_dir}" \\
+        --border-thickness ${params.border_thickness} \\
+        --text-size ${params.text_size} \\
+        --axis "${axis}"
+    """
+}
+
+process render_data_slices {
+    label 'high_resources'
+    tag "render_data_${dataset}_${axis}"
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir "${params.render_out_dir}", mode: 'copy'
+
+    input:
+    tuple val(dataset), path(warped_zarr), val(axis), path(atlas_zarr), path(csv_file)
+
+    output:
+    tuple val(dataset), val(axis), path("${dataset}/${axis}")
+
+    when:
+    !file("${params.render_out_dir}/${dataset}/${axis}").exists()
+
+    script:
+    def out_dir = "${dataset}/${axis}"
+    """
+    python -u ${baseDir}/scripts/04_render_slices.py \\
+        --raw-path "${warped_zarr}/warped_data.zarr" \\
+        --csv-path "${csv_file}" \\
+        --labels-path "${atlas_zarr}" \\
+        --output-dir "${out_dir}" \\
+        --crop-region "${params.crop_region}" \\
+        --cache-dir "${params.render_out_dir}" \\
+        --axis "${axis}"
+    """
+}
+
+process generate_masked_projections {
+    label 'high_resources'
+    tag "projections_${dataset}"
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir "${params.projection_out_dir}", mode: 'copy'
+
+    input:
+    tuple val(dataset), path(warped_zarr), path(atlas_zarr), path(csv_file)
+
+    output:
+    tuple val(dataset), path(dataset) // Publish the dataset-specific dir
+
+    when:
+    !file("${params.projection_out_dir}/${dataset}").exists()
+
+    script:
+    // This script name must match the file you saved from our previous conversation
+    """
+    python -u ${baseDir}/scripts/08_max_projections_regions.py \\
+        --raw-path "${warped_zarr}/warped_data.zarr" \\
+        --labels-path "${atlas_zarr}" \\
+        --csv-path "${csv_file}" \\
+        --output-dir "${dataset}" \\
+        --regions "${params.projection_regions}" \\
+        --cache-dir "${params.render_out_dir}" \\
+        --crop-region "${params.crop_region}"
+    """
+}
+
+
+process create_videos {
+  label 'medium_resources'
+  tag "create_video_data_${dataset}_${plane}_${params.crop_region}_${ch_slug}"
+  conda "envs/ome-zarr-atlas.yaml"
+  publishDir "${params.video_out_dir}", mode: 'copy'
+
+  input:
+  tuple val(dataset), val(axis), val(plane), path(slices_dir), val(ch_index), val(ch_name), val(ch_slug)
+
+  output:
+  tuple val(dataset), val(axis), val(plane), val(ch_index), val(ch_name), val(ch_slug),
+        path("${dataset}_${plane}_${params.crop_region}_${ch_slug}.mp4")
+
+  when:
+  !file("${params.video_out_dir}/${dataset}_${plane}_${params.crop_region}_${ch_slug}.mp4").exists()
+
+  script:
+  def plane_uc   = (axis == 'X' ? 'ZY' : (axis == 'Y' ? 'XZ' : 'XY'))
+  def plane_lc   = plane_uc.toLowerCase()
+  def slice_pref = axis.toLowerCase()
+  def out_video  = "${dataset}_${plane}_${params.crop_region}_${ch_slug}.mp4"
+  def input_glob = "${slices_dir}/${params.crop_region}_raw_${plane_uc}_c${ch_index}/${params.crop_region}_raw_${plane_lc}_${slice_pref}*_c${ch_index}.png"
+
+  """
+  if ! compgen -G "${input_glob}" > /dev/null; then
+    echo "No data slices found for ${dataset} ${axis} C${ch_index}" >&2
+    echo "Looked for pattern: ${input_glob}" >&2
+    exit 1
+  fi
+
+  ffmpeg -y -framerate ${params.video_framerate} -pattern_type glob -i "${input_glob}" \
+    -c:v libx264 -pix_fmt yuv420p -crf ${params.video_crf} \
+    "${out_video}"
+  """
+}
+
+process create_atlas_videos {
+  label 'medium_resources'
+  tag "create_video_atlas_${plane}"
+  conda "envs/ome-zarr-atlas.yaml"
+  publishDir "${params.video_out_dir}", mode: 'copy'
+
+  input:
+  tuple val(axis), val(plane), path(slices_dir)
+
+  output:
+  tuple val(plane), path("${params.crop_region}_atlas_${plane}.mp4")
+
+  when:
+  !file("${params.video_out_dir}/${params.crop_region}_atlas_${plane}.mp4").exists()
+
+  script:
+  def plane_uc   = (axis == 'X' ? 'ZY' : (axis == 'Y' ? 'XZ' : 'XY'))
+  def plane_lc   = plane_uc.toLowerCase()
+  def slice_pref = axis.toLowerCase()
+  def out_video  = "${params.crop_region}_atlas_${plane}.mp4"
+  def input_glob = "${slices_dir}/${params.crop_region}_atlas_labels_${plane_uc}/${params.crop_region}_atlas_labels_${plane_lc}_${slice_pref}*.png"
+
+  """
+  if ! compgen -G "${input_glob}" > /dev/null; then
+    echo "No atlas slices found for ${axis}" >&2
+    echo "Looked for pattern: ${input_glob}" >&2
+    exit 1
+  fi
+
+  ffmpeg -y -framerate ${params.video_framerate} -pattern_type glob -i "${input_glob}" \
+    -c:v libx264 -pix_fmt yuv420p -crf ${params.video_crf} \
+    "${out_video}"
+  """
+}
+
+process create_comparison_video {
+  label 'medium_resources'
+  tag "compare_${ds1_name}_vs_${ds2_name}_${plane}_${ch_slug}"
+  conda "envs/ome-zarr-atlas.yaml"
+  publishDir "${params.comparison_out_dir}", mode: 'copy'
+
+  input:
+  tuple val(ds1_id), val(ds2_id), val(plane), val(ch_slug), path(video1), path(video2),
+        val(ds1_name), val(ds2_name), val(ch_name)
+
+  output:
+  tuple val(ds1_name), val(ds2_name), val(plane), val(ch_slug),
+        path("${ds1_name}_${ds2_name}_${plane}_${ch_slug}.mp4")
+
+  when:
+  !file("${params.comparison_out_dir}/${ds1_name}_${ds2_name}_${plane}_${ch_slug}.mp4").exists()
+
+
+  script:
+  def out_name = "${ds1_name}_${ds2_name}_${plane}_${ch_slug}.mp4"
+  def crf      = params.video_crf
+  def fontsize = params.video_comp_fontsize
+
+  def ds1_color_txt = ""; def ds1_color_filt = ""
+  def ds2_color_txt = ""; def ds2_color_filt = ""
+  if (ds1_name == "BsxKO" && ds2_name == "BsxQ159K") {
+    ds1_color_txt = "cyan";    ds1_color_filt = "r=0:g=val:b=val"
+    ds2_color_txt = "magenta"; ds2_color_filt = "r=val:g=0:b=val"
+  } else if (ds1_name == "BsxKO" && ds2_name == "BsxWT") {
+    ds1_color_txt = "cyan";    ds1_color_filt = "r=0:g=val:b=val"
+    ds2_color_txt = "yellow";  ds2_color_filt = "r=val:g=val:b=0"
+  } else if (ds1_name == "BsxQ159K" && ds2_name == "BsxWT") {
+    ds1_color_txt = "magenta"; ds1_color_filt = "r=val:g=0:b=val"
+    ds2_color_txt = "yellow";  ds2_color_filt = "r=val:g=val:b=0"
+  } else {
+    ds1_color_txt = "green";   ds1_color_filt = "r=0:g=val:b=0"
+    ds2_color_txt = "magenta"; ds2_color_filt = "r=val:g=0:b=val"
+  }
+
+  def ds1_name_esc = ds1_name.replaceAll("'", "\\\\'")
+  def ds2_name_esc = ds2_name.replaceAll("'", "\\\\'")
+  def filter =
+      "[0:v]format=gray,lutrgb=${ds1_color_filt}[v1];" +
+      "[1:v]format=gray,lutrgb=${ds2_color_filt}[v2];" +
+      "[v1][v2]blend=all_mode=screen[blended];" +
+      "[blended]drawtext=text='${ds1_name_esc}':x=10:y=10:fontcolor=${ds1_color_txt}:fontsize=${fontsize}[t1];" +
+      "[t1]drawtext=text='${ds2_name_esc}':x=w-tw-10:y=10:fontcolor=${ds2_color_txt}:fontsize=${fontsize}[t2];" +
+      "[t2]format=yuv420p"
+
+  """
+  set -e
+  ffmpeg -y -loglevel error \
+    -i "${video1}" -i "${video2}" \
+    -filter_complex "${filter}" \
+    -c:v libx264 -crf ${crf} -pix_fmt yuv420p \
+    "${out_name}"
+  """
+}
+
+process overlay_atlas_on_comparison {
+    label 'medium_resources'
+    tag "compare_atlas_${ds1_name}_vs_${ds2_name}_${plane}_${ch_slug}"
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir "${params.comparison_atlas_overlay_dir}", mode: 'copy'
+
+    input:
+    tuple val(ds1_name), val(ds2_name), val(plane), val(ch_slug), path(comparison_video), path(atlas_video)
+
+    output:
+    path("${ds1_name}_${ds2_name}_${plane}_${ch_slug}_atlas_overlay.mp4")
+      
+    when:
+    !file("${params.comparison_atlas_overlay_dir}/${ds1_name}_${ds2_name}_${plane}_${ch_slug}_atlas_overlay.mp4").exists()
+
+    script:
+    def sim = params.atlas_overlay_threshold   // 0..1, e.g. 0.08
+    def crf = params.video_crf
+
+    """
+    set -e
+    ffmpeg -y -loglevel error \
+      -i "${comparison_video}" \
+      -i "${atlas_video}" \
+      -filter_complex "[1:v]colorkey=black:${sim}:0.0[fg];[0:v][fg]overlay=shortest=1[outv]" \
+      -map "[outv]" -c:v libx264 -crf ${crf} -pix_fmt yuv420p \
+      "${ds1_name}_${ds2_name}_${plane}_${ch_slug}_atlas_overlay.mp4"
+    """
+}
+
+process assemble_projection_panels {
+    label 'medium_resources'
+    tag "assemble_projection_panels"
+    conda "envs/ome-zarr-atlas.yaml"
+    publishDir "${params.projection_out_dir}", mode: 'copy'
+
+    input:
+    val(dummy)
+
+    output:
+    path("panels")           // directory with panels and comparisons inside
+
+    when:
+    !file("${params.projection_out_dir}/panels").exists()
+
+    script:
+    def ds_ids   = params.datasets.join(',')
+    def ds_names = params.dataset_names.join(',')
+    def chans    = params.channels.join(',')
+
+    """
+    set -e
+
+    # mirror inputs into the work dir so the python script can read them from "."
+    ln -s "${params.projection_out_dir}"/* . || true
+
+    python -u ${baseDir}/scripts/08_assemble_max_projections.py \\
+    --projections-root "." \\
+    --dataset-ids "${ds_ids}" \\
+    --dataset-names "${ds_names}" \\
+    --channels "${chans}" \\
+    --out-dir "panels" \\
+    --title-rel-size 0.08 --label-rel-size 0.02
+
+    echo "Produced:"
+    find panels -maxdepth 2 -type f -print | sed 's/^/  /'
+"""
+}

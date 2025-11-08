@@ -1,0 +1,9 @@
+__pycache__
+*.out
+.nextflow
+work
+data
+results
+logs
+internal_utils
+
