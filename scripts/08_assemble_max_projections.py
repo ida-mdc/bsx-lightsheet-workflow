@@ -207,8 +207,10 @@ def main():
     out_dir = root / args.out_dir
     out_panels_root = out_dir / "individual"
     out_comps_root  = out_dir / "comparisons"
+    out_comps_region_root = out_dir / "comparisons_by_region"  # NEW (per-region)
     out_panels_root.mkdir(parents=True, exist_ok=True)
     out_comps_root.mkdir(parents=True, exist_ok=True)
+    out_comps_region_root.mkdir(parents=True, exist_ok=True)   # NEW (per-region)
 
     ds_ids   = [s.strip() for s in args.dataset_ids.split(",") if s.strip()]
     ds_names = [s.strip() for s in args.dataset_names.split(",") if s.strip()]
@@ -227,6 +229,9 @@ def main():
 
     # composites[axis][cidx][ds_id] = 2D float32 (max across regions)
     composites = {ax: {cidx: {} for cidx in range(len(channels))} for ax in AXES}
+    # NEW (per-region): region_composites[axis][cidx][region][ds_id] = 2D float32
+    region_composites = {ax: {cidx: defaultdict(dict) for cidx in range(len(channels))} for ax in AXES}
+
     borders_rgba = {ax: None for ax in AXES}  # union of outlines
     labels_rgba  = {ax: None for ax in AXES}  # text overlay with region acronyms
 
@@ -252,13 +257,20 @@ def main():
                 continue
 
             by_axis = defaultdict(list)
+            # NEW (per-region): structure by axis and region
+            by_axis_region = defaultdict(lambda: defaultdict(list))
+
             for p in region_imgs:
                 ax = detect_axis(p)
                 if ax in AXES:
                     by_axis[ax].append(p)
+                    # heuristic: region name is first token before '_'
+                    region = p.stem.split("_")[0]
+                    by_axis_region[ax][region].append(p)
                 else:
                     print(f"[warn] cannot detect axis in filename, skipping: {p.name}")
 
+            # build global (max over regions) as before
             for ax, paths in by_axis.items():
                 base = None
                 base_shape = None
@@ -285,6 +297,33 @@ def main():
                             )
                         base = np.maximum(base, arr)
                 composites[ax][cidx][ds_id] = base
+
+            # NEW (per-region): also store each region individually (max over its files, if >1)
+            for ax, regions_dict in by_axis_region.items():
+                for region, paths in regions_dict.items():
+                    reg_img = None
+                    reg_shape = None
+                    reg_ref = None
+                    for rp in sorted(paths):
+                        arr = read_gray(rp).astype(np.float32)
+                        if ax in ("yz", "xz"):
+                            arr = rotate_cw(arr)
+                        if reg_img is None:
+                            reg_img = arr
+                            reg_shape = arr.shape
+                            reg_ref = rp.name
+                        else:
+                            if arr.shape != reg_shape:
+                                ds_name = name_by_id.get(ds_id, ds_id)
+                                ch_name = channels[cidx]
+                                raise SystemExit(
+                                    "[assemble] Shape mismatch inside region while combining pieces.\n"
+                                    f"  dataset={ds_name}  channel={ch_name}  axis={ax}  region={region}\n"
+                                    f"  reference: {reg_ref:>28s}  {reg_shape}\n"
+                                    f"  offending: {rp.name:>28s}  {arr.shape}\n"
+                                )
+                            reg_img = np.maximum(reg_img, arr)
+                    region_composites[ax][cidx][region][ds_id] = reg_img
 
         # Build overlays once per axis (independent of channel)
         for ax in AXES:
@@ -351,8 +390,7 @@ def main():
                 for ds_id, shp in sorted(shapes):
                     lines.append(f"  - {name_by_id.get(ds_id, ds_id):10s}  {shp}")
                 lines.append("All dataset composites for the same axis+channel must share the same HxW.")
-                raise SystemExit("\n".join(lines))
-
+                raise SystemExit("\n")
     # ---------- 4) write per-dataset panels (per axis) ----------
     for ax in AXES:
         plane = plane_by_slice.get(ax, ax)
@@ -408,7 +446,55 @@ def main():
                 ch_slug = slugify(channels[cidx])
                 iio.imwrite(out_comps / f"{n1}_{n2}_{plane}_{ch_slug}.png", blended)
 
-    print(f"Done.\n  Panels      -> {out_panels_root}\n  Comparisons -> {out_comps_root}")
+    # ---------- 6) NEW: pairwise comparisons per REGION (axis,channel,region) ----------
+    for ax in AXES:
+        plane = plane_by_slice.get(ax, ax)
+        for cidx in range(len(channels)):
+            if (ax,cidx) not in norms:
+                continue
+            lo, hi = norms[(ax,cidx)]
+
+            # Collect union of regions for this (ax,cidx)
+            regions = sorted(region_composites[ax][cidx].keys())
+            if not regions:
+                continue
+
+            for region in regions:
+                # Build normalized per-dataset panels restricted to this region
+                per_ds_norm = {}
+                for ds_id, reg_img in region_composites[ax][cidx][region].items():
+                    nd = normalize_global(reg_img, lo, hi)
+                    per_ds_norm[name_by_id[ds_id]] = nd
+
+                ds_names_present = sorted(per_ds_norm.keys())
+                if len(ds_names_present) < 2:
+                    print(f"[info] region '{region}' on {ax} c{cidx} has <2 datasets; skipping comparisons.")
+                    continue
+
+                for n1, n2 in combinations(ds_names_present, 2):
+                    col1 = colorize(per_ds_norm[n1], color_by_name.get(n1, "green"))
+                    col2 = colorize(per_ds_norm[n2], color_by_name.get(n2, "magenta"))
+                    blended = screen_blend(col1, col2)
+                    # Keep ALL borders/labels for orientation (not only the target region)
+                    blended = alpha_over(blended, borders_rgba[ax])
+                    blended = alpha_over(blended, labels_rgba[ax])
+
+                    blended = draw_titles(
+                        blended,
+                        left_text=f"{n1}",
+                        right_text=f"{n2}",
+                        left_color=color_by_name.get(n1, "green"),
+                        right_color=color_by_name.get(n2, "magenta"),
+                        pad=12,
+                        rel_size=args.title_rel_size
+                    )
+
+                    ch_slug = slugify(channels[cidx])
+                    reg_slug = slugify(region)
+                    out_path = out_comps_region_root / f"{reg_slug}__{n1}_{n2}_{plane}_{ch_slug}.png"
+                    iio.imwrite(out_path, blended)
+
+    print(f"Done.\n  Panels                -> {out_panels_root}\n  Comparisons           -> {out_comps_root}\n  Per-region comparisons-> {out_comps_region_root}")
 
 if __name__ == "__main__":
     main()

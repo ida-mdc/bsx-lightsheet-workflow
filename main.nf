@@ -31,6 +31,9 @@ params.crop_region         = "HY"
 params.border_thickness    = 1
 params.text_size           = 12
 
+params.metrics_dir         = "${params.results_root}/08_Metrics"
+params.metrics_plot_dir    = "${params.results_root}/09_Metrics_Plots"
+
 // -- Parameters for Video Step
 params.video_out_dir       = "${params.results_root}/05_Atlas_Space_Slices_Videos"
 params.video_framerate     = 25
@@ -142,6 +145,9 @@ workflow {
     def ch_proj_ready = ch_proj_dirs_new.mix(ch_proj_dirs_existing).collect()
 
     assemble_projection_panels( ch_proj_ready )
+
+    def ch_metrics_trigger = ch_proj_ready.map { 1 }.collect()
+    plot_metrics( ch_metrics_trigger )
 
     // --- Plane & channel helpers ---
     // use params.axis_to_plane everywhere
@@ -450,16 +456,61 @@ process generate_masked_projections {
 
     script:
     """
-    python -u ${baseDir}/scripts/08_max_projections_regions.py \\
-        --raw-path "${warped_zarr}/warped_data.zarr" \\
-        --labels-path "${atlas_zarr}" \\
-        --csv-path "${csv_file}" \\
-        --output-dir "${dataset}" \\
-        --regions "${params.projection_regions}" \\
-        --cache-dir "${params.render_out_dir}" \\
-        --crop-region "${params.crop_region}"
+    mkdir -p "${params.metrics_dir}"
+    python -u ${baseDir}/scripts/08_analysis_and_projection_regions.py \
+      --raw-path "${warped_zarr}/warped_data.zarr" \
+      --labels-path "${atlas_zarr}" \
+      --csv-path "${csv_file}" \
+      --output-dir "${dataset}" \
+      --regions "${params.projection_regions}" \
+      --cache-dir "${params.render_out_dir}" \
+      --metrics-csv "${params.metrics_dir}/${dataset}.csv" \
+      --crop-region "${params.crop_region}"  \
+      --channel-names "${params.channels.join(',')}" \
+      --dataset "${dataset}"
     """
 }
+
+process plot_metrics {
+  label 'medium_resources'
+  tag "plot_metrics"
+  conda "envs/ome-zarr-atlas.yaml"
+  publishDir "${params.metrics_plot_dir}", mode: 'copy'
+
+  input:
+  val(dummy)
+
+  output:
+  path("*.png"), optional: true
+  path("NO_PLOTS.txt"), optional: true
+
+  when:
+  file(params.metrics_dir).exists()
+
+  script:
+  def ds_ids   = params.datasets.join(',')
+  def ds_names = params.dataset_names.join(',')
+  def chans    = params.channels.join(',')
+
+  // map of dataset display names to colors, e.g. "BsxKO:cyan,BsxQ159K:magenta,BsxWT:yellow"
+  def ds_colors_str = params.dataset_names
+      .collect { n -> "${n}:${params.dataset_colors[n]}" }
+      .join(',')
+
+  """
+  set -e
+  python -u ${baseDir}/scripts/09_plot_metrics.py \\
+    --metrics-csv "${params.metrics_dir}/*.csv" \\
+    --out-dir "." \\
+    --datasets "${ds_ids}" \\
+    --dataset-names "${ds_names}" \\
+    --channels "${chans}" \\
+    --dataset-colors "${ds_colors_str}"
+
+  ls *.png >/dev/null 2>&1 || echo "No plots generated" > NO_PLOTS.txt
+  """
+}
+
 
 
 process create_videos {
@@ -597,33 +648,45 @@ process overlay_atlas_on_comparison {
     tag "compare_atlas_${ds1_name}_vs_${ds2_name}_${plane}_${ch_slug}"
     conda "envs/ome-zarr-atlas.yaml"
     publishDir "${params.comparison_atlas_overlay_dir}", mode: 'copy'
+    // Optional: avoid fragile symlinks on some FS
+    // stageInMode 'copy'
 
     input:
     tuple val(ds1_name), val(ds2_name), val(plane), val(ch_slug), path(comparison_video), path(atlas_video)
 
     output:
     path("${ds1_name}_${ds2_name}_${plane}_${ch_slug}_atlas_overlay.mp4")
-      
+
     when:
     !file("${params.comparison_atlas_overlay_dir}/${ds1_name}_${ds2_name}_${plane}_${ch_slug}_atlas_overlay.mp4").exists()
 
     script:
-    def sim = params.atlas_overlay_threshold   // 0..1, e.g. 0.08
-    def crf = params.video_crf
-
+    def crf = params.video_crf ?: 18
     """
-    set -e
+    set -euo pipefail
+
+    echo "== Staged files =="
+    ls -lah
+
+    echo "== Inputs =="
+    echo "comparison_video: ${comparison_video}"
+    echo "atlas_video:      ${atlas_video}"
+
+    # Sanity checks to fail fast with a clear message
+    [[ -f "${comparison_video}" ]] || { echo "Missing comparison_video"; exit 1; }
+    [[ -f "${atlas_video}" ]] || { echo "Missing atlas_video"; exit 1; }
+
     ffmpeg -y -loglevel error \
       -i "${comparison_video}" \
       -i "${atlas_video}" \
-      -filter_complex "[1:v]colorkey=black:${sim}:0.0[fg];[0:v][fg]overlay=shortest=1[outv]" \
+      -filter_complex "[1:v]split[ov][a];[a]format=gray[alpha];[ov][alpha]alphamerge[fg];[0:v][fg]overlay=shortest=1[outv]" \
       -map "[outv]" -c:v libx264 -crf ${crf} -pix_fmt yuv420p \
       "${ds1_name}_${ds2_name}_${plane}_${ch_slug}_atlas_overlay.mp4"
     """
 }
 
 process assemble_projection_panels {
-    label 'medium_resources'
+    label 'high_resources'
     tag "assemble_projection_panels"
     conda "envs/ome-zarr-atlas.yaml"
     publishDir "${params.projection_out_dir}", mode: 'copy'
@@ -670,7 +733,7 @@ process assemble_projection_panels {
     --out-dir "panels" \\
     --plane-labels "${plane_labels_str}" \\
     --dataset-colors "${ds_colors_str}" \\
-    --title-rel-size 0.08 --label-rel-size 0.02
+    --title-rel-size 0.05 --label-rel-size 0.02
 
     echo "Produced:"
     find panels -maxdepth 2 -type f -print | sed 's/^/  /'
