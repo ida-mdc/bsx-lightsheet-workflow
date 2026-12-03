@@ -23,6 +23,12 @@ out.append("| Dataset | Genotype | Colour in comparisons |\n|---|---|---|")
 for s in g.ORDER: out.append(f"| {s} ({D[s][0]}) | {D[s][1]} | {sq(s)} {D[s][2][1:] and {'#00ffff':'cyan','#ffff00':'yellow','#ff00ff':'magenta'}[D[s][2]]} |")
 out.append("\nChannels: **NeuN** (488 nm), **cFOS** (647 nm), **tdTomato** (561 nm).\n")
 
+out.append("### Direct data access\n")
+out.append("The Zarr volumes can be opened directly in any OME-Zarr client (napari, ome-zarr-py, Fiji, …):\n")
+out.append("| Dataset | Unregistered (OME-Zarr) | Registered (OME-Zarr) |\n|---|---|---|")
+for s in g.ORDER: out.append(f"| {D[s][0]} ({s}) | [{s}.ome.zarr]({g.B}/{s}/raw/{s}.ome.zarr) | [warped_data.zarr]({g.B}/{s}/atlas_space_v2/warped_data.zarr) |")
+out.append(f"\nAtlas (Allen CCFv3 labels, 2.5 µm, Zarr v3): [atlas_ccf_2p5um.zarr]({g.B}/atlas_ccf_2p5um.zarr) · region names: [atlas_ccf_segment_properties]({g.B}/atlas_ccf_segment_properties/info)\n")
+
 out.append("### Unregistered data\n")
 out.append("The original stitched volumes converted to OME-Zarr (4 × 1.8 × 1.8 µm voxels), not registered to the atlas. NeuN green, cFOS blue, tdTomato red.\n")
 out.append("| " + " | ".join(f"{D[s][0]} ({s})" for s in g.ORDER) + " |\n|" + "---|" * 3)
@@ -30,8 +36,9 @@ cells = []
 for s in g.ORDER:
     u = g.url(g.dataset_composite(s, raw=True, position=g.RAW_CENTER[s], scale=g.RAW_SCALE)); cells.append(thumb(u, f"raw-{s}", f"{D[s][0]} unregistered"))
 out.append("| " + " | ".join(cells) + " |\n")
+out.append("#### PixelPatrol report\n")
 out.append("Image metadata, intensity statistics and quality metrics of these volumes: [PixelPatrol report](https://pixelpatrol.app/viewer/?data=https%3A%2F%2Fdcache-doma-door01.desy.de%2FHelmholtz%2FHIP%2Fcollaborations%2FPixelPatrol%2Ftreier-091.parquet&group=name)\n")
-out.append('<a href="https://pixelpatrol.app/viewer/?data=https%3A%2F%2Fdcache-doma-door01.desy.de%2FHelmholtz%2FHIP%2Fcollaborations%2FPixelPatrol%2Ftreier-091.parquet&group=name"><img src="doc/pixelpatrol-overview.png" width="600" alt="PixelPatrol report: image metadata, intensity statistics, quality metrics"></a>\n')
+out.append('<a href="https://pixelpatrol.app/viewer/?data=https%3A%2F%2Fdcache-doma-door01.desy.de%2FHelmholtz%2FHIP%2Fcollaborations%2FPixelPatrol%2Ftreier-091.parquet&group=name"><img src="doc/pixelpatrol-overview.png" width="800" alt="PixelPatrol report: image metadata, intensity statistics, quality metrics"></a>\n')
 
 out.append("### Registered data\n")
 out.append("Registered to the Allen Brain Atlas (CCFv3, 2.5 µm); hover for region names. NeuN green, cFOS blue, tdTomato red.\n")
