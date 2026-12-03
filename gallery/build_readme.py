@@ -74,6 +74,8 @@ HEADER = """# Whole-brain light-sheet atlas of the *Bsx* Q159K mouse
 
 If you use this data, please cite: Treier, A.-C., Klasen, C., Kramer, M., Schmidt, D., Block, F., Gebhardt, J., Rojas Rusak, F., Farooqi, I. S. & Treier, M. [A human missense variant in BSX decouples circadian behaviour from metabolic rhythmicity while preserving lifespan in mice](https://doi.org/10.64898/2025.12.05.692520). *bioRxiv* (2025). doi:10.64898/2025.12.05.692520
 
+The data was acquired and registered to the Allen Brain Atlas by [LifeCanvas Technologies](https://lifecanvastech.com/). The workflow in this repository does not include registration; it starts from the stitched volumes and the registered data.
+
 """
 t = open(f"{R}/README.md").read()
 head = HEADER; tail = t[t.index("## Figures"):]
