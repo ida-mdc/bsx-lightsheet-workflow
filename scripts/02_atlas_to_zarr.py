@@ -36,7 +36,9 @@ def main(input_nrrd, ome_zarr_path, upsample, base_voxel_size, chunk_size, overw
             raise click.ClickException(f"Output exists: {ome_zarr_path} (use --overwrite)")
 
     # --- Read input (streaming) ---
-    # Use unsigned short; Allen labels fit in uint16.
+    # Use unsigned short. NOTE: Allen CCFv3 ids above 65535 (e.g. 484682470, 576073699) do NOT fit and wrap around
+    # modulo 65536 (this produced the IA / ORBm6b collision at 1105). The atlas on dcache was written this way, so the
+    # region lookups (regions.json, segment properties) use the wrapped ids. Changing this needs a re-upload of the atlas.
     PixelType = itk.US
     ImageType = itk.Image[PixelType, 3]
     img = itk.imread(input_nrrd, pixel_type=PixelType)  # ITK can stream subregions

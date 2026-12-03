@@ -195,7 +195,7 @@ def draw_frame(annotation_slice, id_to_name_map, id_to_parent_map,
 
     # Draw out-of-focus boundaries (light gray via alpha)
     out_img = np.ma.masked_where(~out_focus, np.ones((outH, outW), dtype=float))
-    ax.imshow(out_img, cmap='gray', vmin=0, vmax=1, interpolation='nearest', alpha=0.6)
+    ax.imshow(out_img, cmap='gray', vmin=0, vmax=1, interpolation='nearest', alpha=1.0)
 
     # Draw in-focus boundaries (white)
     in_img = np.ma.masked_where(~in_focus, np.ones((outH, outW), dtype=float))
@@ -221,8 +221,8 @@ def draw_frame(annotation_slice, id_to_name_map, id_to_parent_map,
         for region_id in unique_ids:
             if region_id == 0:
                 continue
-            if region_id not in focus_ids_set:
-                continue
+#            if region_id not in focus_ids_set:
+#                continue
 
             if id_to_path:
                 path_str = id_to_path.get(region_id, "/")

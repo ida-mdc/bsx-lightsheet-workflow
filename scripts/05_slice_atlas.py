@@ -128,7 +128,7 @@ def draw_frame(bg_u8, annotation_slice, id_to_name_map, id_to_parent_map,
         else:
              unique_ids = set(unique_ids) # Use a set for fast lookups
 
-        # --- RE-ADDED: Build a set of parent IDs to suppress ---
+        # --- Build a set of parent IDs to suppress ---
         parent_ids_to_suppress = set()
         for region_id in unique_ids:
             if region_id == 0: continue
@@ -138,15 +138,12 @@ def draw_frame(bg_u8, annotation_slice, id_to_name_map, id_to_parent_map,
             # If this region's parent is ALSO in the slice, add it to the suppress list
             if parent_id in unique_ids:
                 parent_ids_to_suppress.add(parent_id)
-        # --- End Re-added Block ---
 
         for region_id in unique_ids:
             if region_id == 0: continue
             
-            # --- RE-ADDED: Check if this region is a suppressed parent ---
             if region_id in parent_ids_to_suppress:
                 continue # Skip drawing this label
-            # --- End Re-added Block ---
                 
             try:
                 y, x = center_of_mass(annotation_slice == region_id)
@@ -204,7 +201,7 @@ def main():
             for i, row in enumerate(reader):
                 if not row or row[0].strip().startswith('#'): continue
                 try:
-                    # Based on your image: ID=col 0, Acronym=col 2, ParentID=col 3
+                    # ID=col 0, Acronym=col 2, ParentID=col 3
                     label_id = int(row[0])
                     acronym = row[2].strip()
                     parent_id = int(row[3]) # <-- Get parent ID

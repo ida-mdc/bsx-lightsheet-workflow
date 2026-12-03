@@ -1,0 +1,14 @@
+# Environment for the BVV volume rendering step (Gradle/JVM with n5-blosc via JNA, headless through xvfb).
+name: n5blosc
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - blosc      # native library loaded through JNA
+  - ffmpeg
+  - xvfbwrapper
+  - numpy
+  - scipy
+  - pandas
+  - tqdm
+  - pip

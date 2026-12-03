@@ -159,7 +159,8 @@ def main(channels, zarr_path, ome_zarr_path, voxel_size, chunk_size, factors, nu
 
     # ---- Create OME-Zarr group (Zarr v2 API) with CZYX per level ----
     out_store = zarr.storage.LocalStore(ome_zarr_path)
-    root = zarr.group(store=out_store, overwrite=True)
+    # Force zarr v2 format by setting zarr_format=2 on the group
+    root = zarr.group(store=out_store, overwrite=True, zarr_format=2)
 
     with ProgressBar():
         for level, darr in enumerate(scales):

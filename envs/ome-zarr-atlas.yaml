@@ -1,8 +1,12 @@
+# Environment updated: 2025-12-14 - added pandas, moved dask to conda dependencies
 channels:
   - conda-forge
 dependencies:
   - python=3.11
   - ffmpeg
+  - dask
+  - dask[distributed]
+  - numpy
   - pip
   - pip:
     - ngff-zarr
@@ -12,13 +16,11 @@ dependencies:
     - click
     - tifffile
     - zarr>=3.0.8
-    - dask[distributed]
-    - numpy
     - imagecodecs
     - ome-zarr
     - scikit-image
-    - dask
     - numcodecs>=0.16
     - itk
     - matplotlib
+    - pandas
 
